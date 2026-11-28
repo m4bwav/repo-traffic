@@ -66,7 +66,7 @@ Branch openupm-downloads (worktree ../repo-traffic-openupm), https://github.com/
 
 ## [2026-10-11] update | codex_plugins: OpenAI plugin directory listings
 
-- Research ([notes/2026-10-11-codex-plugin-directory.md](notes/2026-10-11-codex-plugin-directory.md)): the directory ChatGPT and Codex share has public listing pages (`chatgpt.com/plugins/<id>`) but no API, install counts or ratings. Built `codex_plugins` (config only, so the golden `--help` text is unchanged): listed yes/no, name and version per run in `codex.csv` and `packages.json`. chatgpt.com's Cloudflare check refuses urllib's default TLS context (post-handshake auth), so those requests use their own context, and a `cf-mitigated` 403 is retried. The script is exactly at the 600-line green limit (module docstring shortened to make room). 86 tests pass, coverage 99 percent, size green, on branch codex-directory.
+- Research ([notes/2026-10-11-codex-plugin-directory.md](../notes/2026-10-11-codex-plugin-directory.md)): the directory ChatGPT and Codex share has public listing pages (`chatgpt.com/plugins/<id>`) but no API, install counts or ratings. Built `codex_plugins` (config only, so the golden `--help` text is unchanged): listed yes/no, name and version per run in `codex.csv` and `packages.json`. chatgpt.com's Cloudflare check refuses urllib's default TLS context (post-handshake auth), so those requests use their own context, and a `cf-mitigated` 403 is retried. The script is exactly at the 600-line green limit (module docstring shortened to make room). 86 tests pass, coverage 99 percent, size green, on branch codex-directory.
 ## [2026-10-11] index | rebuilt (3 entries)
 ## [2026-10-11] index | rebuilt (4 entries)
 ## [2026-10-13] note | three-day popularity check
@@ -78,7 +78,7 @@ Branch openupm-downloads (worktree ../repo-traffic-openupm), https://github.com/
 
 ## [2026-10-14] note | unique clones minus CI checkouts
 
-- Mark asked for repos ranked by unique clones minus their pipelines' clones on 2026-10-13. Method ([notes/2026-10-14-ci-clones.py](notes/2026-10-14-ci-clones.py)): for each repo with clones that day, `gh api repos/OWNER/REPO/actions/runs?created=DAY`, then the jobs of each run; count the `Run actions/checkout` steps (the `Post Run actions/checkout` step must not be counted again). Each hosted-runner job clones from its own IP, so one checkout is about one unique clone. Dependabot update runs have no checkout step but may clone; they are reported separately. Result: in five repos, CI checkouts equalled or exceeded the day's unique clones. The repos left at the top had no CI runs that day, so their clones are probably plugin installs and updates (Claude Code clones a plugin's repo) plus Mark's own machines and agent sessions. Plan: [plans/2026-10-14-ci-clone-subtraction.md](plans/2026-10-14-ci-clone-subtraction.md).
+- Mark asked for repos ranked by unique clones minus their pipelines' clones on 2026-10-13. Method ([notes/2026-10-14-ci-clones.py](../notes/2026-10-14-ci-clones.py)): for each repo with clones that day, `gh api repos/OWNER/REPO/actions/runs?created=DAY`, then the jobs of each run; count the `Run actions/checkout` steps (the `Post Run actions/checkout` step must not be counted again). Each hosted-runner job clones from its own IP, so one checkout is about one unique clone. Dependabot update runs have no checkout step but may clone; they are reported separately. Result: in five repos, CI checkouts equalled or exceeded the day's unique clones. The repos left at the top had no CI runs that day, so their clones are probably plugin installs and updates (Claude Code clones a plugin's repo) plus Mark's own machines and agent sessions. Plan: [plans/2026-10-14-ci-clone-subtraction.md](../plans/2026-10-14-ci-clone-subtraction.md).
 ## [2026-10-14] index | rebuilt (5 entries)
 ## [2026-10-14] index | rebuilt (5 entries)
 ## [2026-10-16] note | 14-day uniques come from the snapshot, not daily.csv sums
@@ -90,7 +90,7 @@ Branch openupm-downloads (worktree ../repo-traffic-openupm), https://github.com/
 
 ## [2026-10-20] note | scripts/report.py for one-day popularity
 
-- Mark asked for the most popular repos in the last 24 hours, then for scripts that make asking again cheaper. The by-hand route took a memory read, a snapshot, ad-hoc Python over `daily.csv` and the note CI script, which ran sequential gh calls and passed the Bash tool's 120 s timeout. Built `scripts/report.py` (plan [plans/2026-10-14-ci-clone-subtraction.md](plans/2026-10-14-ci-clone-subtraction.md), now done): one command, snapshot once a day, latest complete UTC day, CI subtraction with the gh calls in 8 threads (18 s for 42 repos on 2026-10-19) and a per-day cache in `data/ci_checkouts.csv` (0.15 s on a second ask), about 1 KB of output. Same numbers as the hand run. Tests in `tests/test_report.py`.
+- Mark asked for the most popular repos in the last 24 hours, then for scripts that make asking again cheaper. The by-hand route took a memory read, a snapshot, ad-hoc Python over `daily.csv` and the note CI script, which ran sequential gh calls and passed the Bash tool's 120 s timeout. Built `scripts/report.py` (plan [plans/2026-10-14-ci-clone-subtraction.md](../plans/2026-10-14-ci-clone-subtraction.md), now done): one command, snapshot once a day, latest complete UTC day, CI subtraction with the gh calls in 8 threads (18 s for 42 repos on 2026-10-19) and a per-day cache in `data/ci_checkouts.csv` (0.15 s on a second ask), about 1 KB of output. Same numbers as the hand run. Tests in `tests/test_report.py`.
 
 ## [2026-10-21] note | unity-agent clone spike has no traceable source
 
@@ -106,16 +106,16 @@ Branch openupm-downloads (worktree ../repo-traffic-openupm), https://github.com/
 
 ## [2026-10-26] note | Traffic updates require capture and dashboard rebuild
 
-- A traffic update recorded a capture but left the static dashboard stale until a separate build. Updated [AGENTS.md](../AGENTS.md) and [README.md](../README.md): run `python scripts/dashboard.py capture --window 48h` (or the requested window), wait for it to finish, then `python scripts/dashboard.py build`. Verify recorded stats and the rebuilt page; report failures explicitly. A page-only rebuild does not need another capture.
+- A traffic update recorded a capture but left the static dashboard stale until a separate build. Updated [AGENTS.md](../../AGENTS.md) and [README.md](../../README.md): run `python scripts/dashboard.py capture --window 48h` (or the requested window), wait for it to finish, then `python scripts/dashboard.py build`. Verify recorded stats and the rebuilt page; report failures explicitly. A page-only rebuild does not need another capture.
 - Both commands completed successfully on this machine during the update; build produced a nonempty `data/dashboard.html`. No source behavior changed, no extra capture was taken for this instruction change, and private traffic data stays gitignored.
 
 ## [2026-10-26] note | Open the traffic page after an update
 
-- Extended the traffic-update rule in [AGENTS.md](../AGENTS.md) and the usage in [README.md](../README.md): after recording stats and rebuilding the dashboard, open `data/dashboard.html` in the user's browser and report launch failures explicitly. Opening the page is part of the update, not a separate follow-up request.
+- Extended the traffic-update rule in [AGENTS.md](../../AGENTS.md) and the usage in [README.md](../../README.md): after recording stats and rebuilding the dashboard, open `data/dashboard.html` in the user's browser and report launch failures explicitly. Opening the page is part of the update, not a separate follow-up request.
 
 ## [2026-10-29] build | Dashboard links and charts that follow the window
 
-- Mark reported the charts ignore the window selector. Ran [plans/2026-10-28-dashboard-links-and-ranged-charts.md](plans/2026-10-28-dashboard-links-and-ranged-charts.md) on branch feat/ranged-charts.
+- Mark reported the charts ignore the window selector. Ran [plans/2026-10-28-dashboard-links-and-ranged-charts.md](../plans/2026-10-28-dashboard-links-and-ranged-charts.md) on branch feat/ranged-charts.
 - `compute` now returns `start` (window_bounds start as a UTC stamp, null for all); package series carry `basis` (daily or captures). The page clips daily series by UTC day and capture series by timestamp, keeping the newest capture before the start as a baseline; under two points it says "not enough data in this window".
 - `link_for` builds repo, registry and release links; `render_html(owner=...)` adds `url` to every row; build and serve take the owner from `repo_traffic.json` (no hardcoded owner). Sorting still runs on the data, not the markup.
 - Tests: window start bounds, link URLs per registry, owner links and escaping (107 passed, 1 skipped). Checked in Chrome against real data: 24h/48h/7d/14d/30d/all charts draw 2/3/8/15/31/40 daily points, last shows the not-enough note, NuGet 7d starts at the baseline capture.
