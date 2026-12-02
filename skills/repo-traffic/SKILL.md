@@ -1,6 +1,6 @@
 ---
 name: repo-traffic
-description: Mark's GitHub repo traffic and package download stats with the local dashboard. Use whenever the user asks how their repos or packages are doing, for stats, traffic, visitors, clones, stars or downloads (npm, NuGet, PyPI, OpenUPM, JSR, GitHub releases), "since last check", "repo traffic update", "most popular repos", "how are my packages doing", or any window (24h, couple of days, week). Always ends with the dashboard rebuilt and opened.
+description: Mark's GitHub repo traffic and package download stats with the local dashboard. Use whenever the user asks how their repos or packages are doing, for stats, traffic, visitors, clones, stars or downloads (npm, NuGet, PyPI, OpenUPM, JSR, GitHub releases), mod traffic (Steam Workshop, CurseForge), "package/repo/mod traffic", "since last check", "repo traffic update", "most popular repos", "how are my packages doing", or any window (24h, couple of days, week). Always ends with the dashboard rebuilt and opened.
 ---
 
 # repo-traffic
@@ -18,6 +18,11 @@ The clone is `D:/m4bwa/Claude/Projects/Ai/repo-traffic`. The full rules are in i
 `scripts/report.py` gives only a one-day top-ten. Use it only when the user asks for exactly one day, and still do steps 2 to 5.
 
 Never write ad hoc Python over `data/*.csv`, or query GitHub, npm or NuGet directly, for these answers: numbers fetched that way are not recorded. If capture, build or opening the page fails, say so.
+
+## Mods (Steam Workshop, CurseForge)
+
+Mods appear on the dashboard's Mods tab only when listed in `repo_traffic.json` (`workshop_items`, `curseforge_items`). Before every capture, check for Workshop items that aren't listed yet. Find them through the creator id of any listed item, then run:
+`Invoke-RestMethod -Method Post https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/ -Body @{itemcount=1;'publishedfileids[0]'='<id>'}` gives `.creator`, and the ids on `https://steamcommunity.com/profiles/<creator>/myworkshopfiles/?numperpage=30` (`filedetails/?id=(\d+)`) are his items. Add any missing ids, then capture. Mark's Steam id is 76561197988198474. His mods span Garry's Mod, People Playground and MADNESS: Project Nexus. Hidden or friends-only items don't show on the public page, so ask him for those ids.
 
 ## JSR packages
 
