@@ -1,0 +1,9 @@
+{
+ "logo": {
+  "source": "icon.png",
+  "size": "512x512",
+  "favicon": "16/32/48 from logo",
+  "date": "2026-12-05",
+  "exported_from": ".github/images/icon.png"
+ }
+}
