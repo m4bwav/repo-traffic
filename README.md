@@ -22,7 +22,9 @@ Run it at least every 13 days. Over time you build up a history GitHub doesn't k
 
 ## Install
 
-You need Python 3.9 or later and the GitHub CLI, logged in (`gh auth login`) as an account with push access to the repos. GitHub only shows traffic to people who can push.
+New to this? Start with [Getting started](https://github.com/m4bwav/repo-traffic/wiki/Getting-Started).
+
+You need [Python 3.9 or later](https://github.com/m4bwav/repo-traffic/wiki/Install-Python) and the [GitHub CLI](https://github.com/m4bwav/repo-traffic/wiki/Install-GitHub-CLI), logged in (`gh auth login`) as an account with push access to the repos. GitHub only shows traffic to people who can push.
 
 ```sh
 pipx install repo-traffic        # or: python -m pip install --user repo-traffic
