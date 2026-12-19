@@ -20,6 +20,10 @@
   public API (no key) into the snapshot's workshop.json; CurseForge projects in curseforge_items likewise through
   api.cfwidget.com (a third-party mirror; CurseForge's own API needs a key) into curseforge.json. Neither has daily
   counts, so changes are between captures.
+- Sites: GA4 properties listed as ga4_properties in repo_traffic.json are read at each capture from the Google
+  Analytics Data API into the snapshot's ga4.json (last 14 days: a daily series per host, 14-day uniques per host,
+  top pages, top sources). The token comes from `gcloud auth application-default print-access-token` and its
+  quota is billed to ga4_quota_project; nothing secret is stored. Daily counts merge across snapshots, later wins.
 - serve listens on 127.0.0.1 only; build writes data/dashboard.html. Everything stays in the data folder (gitignored).
 """
 
@@ -29,9 +33,11 @@ import datetime as dt
 import html
 import json
 import re
+import shutil
 import subprocess
 import sys
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -98,6 +104,9 @@ CURSEFORGE_API = "https://api.cfwidget.com/%s"
 MOD_SOURCES = {"workshop": "steam", "curseforge": "curseforge"}
 MOD_METRICS = {"workshop": list(WORKSHOP_METRICS), "curseforge": ["downloads"]}
 ALL_MOD_METRICS = [*WORKSHOP_METRICS, "downloads"]
+GA4_API = "https://analyticsdata.googleapis.com/v1beta/properties/%s:batchRunReports"
+GA4_METRICS = {"screenPageViews": "views", "activeUsers": "users", "sessions": "sessions"}
+GA4_TOP = 25
 REGISTRY_URLS = {
     "npm": "https://www.npmjs.com/package/%s",
     "nuget": "https://www.nuget.org/packages/%s",
@@ -111,6 +120,8 @@ def link_for(kind, row, owner):
     """The page a repo or package row links to, or None."""
     if kind == "mods":
         return row.get("page") or WORKSHOP_URL % row["id"].split("/")[-1]
+    if kind == "sites":
+        return "https://%s" % row["name"]
     if kind == "repos":
         return "https://github.com/%s/%s" % (owner, row["name"]) if owner else None
     if row["registry"] == "github-release":
@@ -168,6 +179,11 @@ def snapshot_rows(snapdir):
         if path.exists():
             for item, d in read_json(path).items():
                 rows += [(source, item, metric, d[metric]) for metric in metrics]
+    path = snapdir / "ga4.json"
+    if path.exists():
+        for prop in read_json(path).values():
+            for host, d in prop["hosts"].items():
+                rows += [("ga4", host, m + "_14d", d[m]) for m in GA4_METRICS.values()]
     return rows
 
 
@@ -306,6 +322,45 @@ def load_package_daily(data):
     return out
 
 
+def ga4_snapshots(data):
+    """(snapshot folder, its ga4.json) for every snapshot that has one, oldest first."""
+    out = []
+    for snapdir in snapshot_dirs(data):
+        path = snapdir / "ga4.json"
+        if path.exists():
+            try:
+                out.append((snapdir, read_json(path)))
+            except ValueError:
+                continue
+    return out
+
+
+def load_site_daily(data):
+    """{host: {day: (views, users, sessions)}}, merged over every snapshot; a later snapshot wins a day."""
+    out = {}
+    for _, g in ga4_snapshots(data):
+        for prop in g.values():
+            for host, d in prop.get("hosts", {}).items():
+                days = out.setdefault(host, {})
+                for x in d.get("daily", []):
+                    days[x["day"]] = tuple(x[m] for m in GA4_METRICS.values())
+    return out
+
+
+def site_tops(data):
+    """Top pages and top sources from the newest snapshot with a ga4.json, each sorted and cut to GA4_TOP."""
+    snaps = ga4_snapshots(data)
+    if not snaps:
+        return [], []
+    pages, sources = [], []
+    for prop in snaps[-1][1].values():
+        pages += prop.get("pages", [])
+        sources += prop.get("sources", [])
+    pages.sort(key=lambda r: (-r["views"], r["host"], r["path"]))
+    sources.sort(key=lambda r: (-r["sessions"], r["source"]))
+    return pages[:GA4_TOP], sources[:GA4_TOP]
+
+
 def value_at(points, at):
     v = None
     for t, x in points:
@@ -412,6 +467,21 @@ def compute(data, window, now=None):
         mods.append(row)
     mods.sort(key=lambda r: (-(r["subscribers"] or 0), -(r["downloads"] or 0), r["name"]))
 
+    sites = []
+    for host, days in sorted(load_site_daily(data).items()):
+        vals = [v for d, v in days.items() if d >= start_day]
+        row = {
+            "name": host,
+            "visitors": sum(v[1] for v in vals),
+            "views": sum(v[0] for v in vals),
+            "sessions": sum(v[2] for v in vals),
+            "users_14d": current(("ga4", host, "users_14d")),
+        }
+        if row["views"] or row["sessions"]:
+            sites.append(row)
+    sites.sort(key=lambda r: (-r["visitors"], -r["views"], r["name"]))
+    top_pages, top_sources = site_tops(data)
+
     span = (parse_stamp(latest) - parse_stamp(base)).total_seconds() / 3600 if latest and base else 0.0
     return {
         "window": window,
@@ -427,6 +497,9 @@ def compute(data, window, now=None):
         "repos": repos,
         "packages": packages,
         "mods": mods,
+        "sites": sites,
+        "top_pages": top_pages,
+        "top_sources": top_sources,
     }
 
 
@@ -522,6 +595,31 @@ def summary_text(w, top=10):
                 for i, m in enumerate(w["mods"][:top], 1)
             ],
         )
+    if w["sites"]:
+        out += ["", "Sites (Google Analytics):"]
+        out += table(
+            ["#", "site", "visitors*", "views", "sessions", "14-day users"],
+            [
+                (i, r["name"], num(r["visitors"]), num(r["views"]), num(r["sessions"]), num(r["users_14d"]))
+                for i, r in enumerate(w["sites"][:top], 1)
+            ],
+        )
+        out.append("* daily active users added up; 14-day users is GA4's own unique count from the latest capture")
+    if w["top_pages"]:
+        out += ["", "Top pages (latest capture, 14 days):"]
+        out += table(
+            ["#", "site", "page", "views", "users"],
+            [
+                (i, r["host"], r["path"], num(r["views"]), num(r["users"]))
+                for i, r in enumerate(w["top_pages"][:top], 1)
+            ],
+        )
+    if w["top_sources"]:
+        out += ["", "Top sources (latest capture, 14 days):"]
+        out += table(
+            ["#", "source / medium", "sessions", "users"],
+            [(i, r["source"], num(r["sessions"]), num(r["users"])) for i, r in enumerate(w["top_sources"][:top], 1)],
+        )
     return "\n".join(out)
 
 
@@ -570,8 +668,16 @@ def series_payload(data):
                 "basis": "captures",
                 "points": [list(q) for q in s],
             }
+    sites = {
+        host: {
+            k: dense([[d, v[i]] for d, v in sorted(days.items())], set(days))
+            for i, k in enumerate(GA4_METRICS.values())
+        }
+        for host, days in load_site_daily(data).items()
+    }
     t = sorted(totals.items())
     return {
+        "sites": sites,
         "repos": repos,
         "packages": packages,
         "mods": mods,
@@ -594,6 +700,7 @@ NOSCRIPT_COLS = {
     ],
     "packages": [("registry", "Registry"), ("name", "Package"), ("downloads", "Downloads"), ("total", "Total")],
     "mods": [("registry", "Platform"), ("name", "Mod"), ("subscribers", "Subscribers"), ("downloads", "Downloads")],
+    "sites": [("name", "Site"), ("visitors", "Visitors"), ("views", "Views"), ("sessions", "Sessions")],
 }
 
 
@@ -604,7 +711,7 @@ def static_tables(w, limit=50):
         "sorting, paging or charts.</p>" % (html.escape(w["label"]), limit)
     ]
     for kind, cols in NOSCRIPT_COLS.items():
-        rows = w[kind]
+        rows = w.get(kind, [])
         out.append("<h2>%s</h2>" % kind.capitalize())
         if not rows:
             out.append('<p class="muted">No %s in this window.</p>' % kind)
@@ -629,11 +736,11 @@ def static_tables(w, limit=50):
 
 def render_html(data, live=False, now=None, owner=None):
     windows = {w: compute(data, w, now) for w in WINDOWS}
-    names = {r["name"] for w in windows.values() for kind in ("repos", "packages", "mods") for r in w[kind]}
+    names = {r["name"] for w in windows.values() for kind in ("repos", "packages", "mods", "sites") for r in w[kind]}
     palette = colours(names)
     for w in windows.values():
         w["delta_head"] = delta_head(w["window"])
-        for kind in ("repos", "packages", "mods"):
+        for kind in ("repos", "packages", "mods", "sites"):
             for row in w[kind]:
                 row["url"] = link_for(kind, row, owner)
                 row["color"] = palette[row["name"]]
@@ -716,10 +823,115 @@ def snapshot_mods(data):
     return "; ".join(errors) or None
 
 
+def ga4_token():
+    """An access token from gcloud's application-default sign-in; RuntimeError when gcloud is missing or signed out."""
+    exe = shutil.which("gcloud")
+    if not exe:
+        raise RuntimeError("gcloud not found on PATH")
+    r = subprocess.run(
+        [exe, "auth", "application-default", "print-access-token"], capture_output=True, text=True, **rt.NO_WINDOW
+    )
+    token = r.stdout.strip()
+    if r.returncode or not token:
+        raise RuntimeError(
+            "gcloud gave no token (run gcloud auth application-default login): %s" % r.stderr.strip()[:200]
+        )
+    return token
+
+
+def ga4_request(dims, order=None, limit=10000):
+    req = {
+        "dateRanges": [{"startDate": "%ddaysAgo" % (GITHUB_DAYS - 1), "endDate": "today"}],
+        "dimensions": [{"name": d} for d in dims],
+        "metrics": [{"name": m} for m in GA4_METRICS],
+        "limit": limit,
+    }
+    if order:
+        req["orderBys"] = [{"metric": {"metricName": order}, "desc": True}]
+    return req
+
+
+GA4_REQUESTS = [
+    ga4_request(["date", "hostName"]),
+    ga4_request(["hostName"]),
+    ga4_request(["hostName", "pagePath"], "screenPageViews", GA4_TOP),
+    ga4_request(["sessionSourceMedium"], "sessions", GA4_TOP),
+]
+
+
+def ga4_rows(report):
+    """[(dimension values, {views, users, sessions})] from one GA4 report."""
+    out = []
+    for r in report.get("rows", []):
+        dims = [d["value"] for d in r["dimensionValues"]]
+        heads = report["metricHeaders"]
+        vals = {GA4_METRICS[h["name"]]: int(float(v["value"])) for h, v in zip(heads, r["metricValues"])}
+        out.append((dims, vals))
+    return out
+
+
+def fetch_ga4(prop, project, token):
+    """One property's last 14 days: {hosts: {host: {views, users, sessions, daily}}, pages, sources}."""
+    body = json.dumps({"requests": GA4_REQUESTS}).encode()
+    headers = {
+        "Authorization": "Bearer " + token,
+        "x-goog-user-project": project,
+        "Content-Type": "application/json",
+        "User-Agent": "repo-traffic",
+    }
+    req = urllib.request.Request(GA4_API % prop, body, headers)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        daily, totals, pages, sources = json.load(r)["reports"]
+    hosts = {}
+    for (host,), vals in ga4_rows(totals):
+        hosts[host] = {**vals, "daily": []}
+    for (day, host), vals in ga4_rows(daily):
+        d = hosts.setdefault(host, {**{m: 0 for m in GA4_METRICS.values()}, "daily": []})
+        d["daily"].append({"day": "%s-%s-%s" % (day[:4], day[4:6], day[6:8]), **vals})
+    for d in hosts.values():
+        d["daily"].sort(key=lambda x: x["day"])
+    return {
+        "hosts": hosts,
+        "pages": [{"host": h, "path": p, **v} for (h, p), v in ga4_rows(pages)],
+        "sources": [{"source": s, **v} for (s,), v in ga4_rows(sources)],
+    }
+
+
+def ga4_error(e):
+    """The status word of a Google error reply (PERMISSION_DENIED and the like), never the body."""
+    try:
+        return json.loads(e.read().decode("utf-8", "replace"))["error"]["status"]
+    except (ValueError, KeyError, TypeError, OSError):
+        return e.reason
+
+
+def snapshot_ga4(data):
+    """Write ga4.json into the newest snapshot; an error line, or None. A failed read leaves no file."""
+    cfg = load_config()
+    props = [str(x) for x in cfg.get("ga4_properties", [])]
+    dirs = snapshot_dirs(data)
+    if not props or not dirs:
+        return None
+    path = dirs[-1] / "ga4.json"
+    path.unlink(missing_ok=True)
+    try:
+        if not cfg.get("ga4_quota_project"):
+            raise RuntimeError("ga4_quota_project is not set in repo_traffic.json")
+        token = ga4_token()
+        out = {prop: fetch_ga4(prop, cfg["ga4_quota_project"], token) for prop in props}
+    except urllib.error.HTTPError as e:
+        return "ga4 read failed: HTTP %d %s" % (e.code, ga4_error(e))
+    except (OSError, ValueError, KeyError, RuntimeError) as e:
+        return "ga4 read failed: %s" % e
+    path.write_text(json.dumps(out, indent=1), encoding="utf-8")
+    return None
+
+
 def capture(data):
     err = snapshot_now()
     mods_err = snapshot_mods(data)
-    return "; ".join(e for e in (err, mods_err) if e) or None, record(data)
+    ga4_err = snapshot_ga4(data)
+    return "; ".join(e for e in (err, mods_err, ga4_err) if e) or None, record(data)
 
 
 def make_server(data, port):
@@ -869,7 +1081,11 @@ __NOSCRIPT__
 <div><h2>Repos</h2><div class="tools"><label class="sr" for="f-repos">Filter repos</label><input id="f-repos" type="search" placeholder="Filter repos by name" autocomplete="off"></div><div class="wrap"><table id="repos"><caption class="sr">Repos</caption></table></div><div class="pager" id="p-repos"></div>
 <p class="muted">Visitors and cloners add up each day's uniques, so someone seen on two days counts twice.
 Stars change is between captures.</p></div>
-<div><div id="tabs" role="group" aria-label="Packages or mods"><button data-tab="packages">Packages</button><button data-tab="mods">Mods</button></div>
+<div><div id="tabs" role="group" aria-label="Packages or mods"><button data-tab="packages">Packages</button><button data-tab="mods">Mods</button><button data-tab="sites">Sites</button></div>
+<div id="pane-sites" hidden><div class="tools"><label class="sr" for="f-sites">Filter sites</label><input id="f-sites" type="search" placeholder="Filter sites by host" autocomplete="off"></div><div class="wrap"><table id="sites"><caption class="sr">Sites</caption></table></div><div class="pager" id="p-sites"></div>
+<p class="muted">Google Analytics properties listed in repo_traffic.json, daily counts per host. Visitors add up each day's
+active users, so someone seen on two days counts twice; 14-day users is GA4's own unique count. Click a row to chart it.</p>
+<div id="tops"></div></div>
 <div id="pane-mods" hidden><div class="tools"><label class="sr" for="f-mods">Filter mods</label><input id="f-mods" type="search" placeholder="Filter mods by name" autocomplete="off"></div><div class="wrap"><table id="mods"><caption class="sr">Mods</caption></table></div><div class="pager" id="p-mods"></div>
 <p class="muted">Steam Workshop and CurseForge items listed in repo_traffic.json. Both give current counts only, so
 each +/- is the latest capture minus the capture at the window's start. Click a row to chart it.</p></div>
@@ -883,16 +1099,17 @@ const COLS={repos:[["name","Repo"],["trend","Views"],["visitors","Visitors"],["v
 ["stars","Stars"],["stars_delta","Stars +/-"]],packages:[["registry","Registry"],["name","Package"],
 ["trend","Per day"],["downloads","Downloads"],["total","Total"]],mods:[["registry","Platform"],["name","Mod"],["subscribers","Subscribers"],
 ["subscribers_delta","Subs +/-"],["downloads","Downloads"],["downloads_delta","Downloads +/-"],["lifetime_subscribers","Lifetime"],["favorites","Favorites"],["views","Views"],
-["views_delta","Views +/-"]]};
-const sort={repos:["visitors",-1],packages:["downloads",-1],mods:["subscribers",-1]};let win=D.default_window,sel=null,tab="packages";
-const PAGE=25,page={repos:1,packages:1,mods:1},filt={repos:"",packages:"",mods:""};
+["views_delta","Views +/-"]],sites:[["name","Site"],["trend","Views"],["visitors","Visitors"],["views","Views"],["sessions","Sessions"],["users_14d","14-day users"]]};
+const sort={repos:["visitors",-1],packages:["downloads",-1],mods:["subscribers",-1],sites:["visitors",-1]};let win=D.default_window,sel=null,tab="packages";
+const KINDS=["repos","packages","mods","sites"],PAGE=25,page={repos:1,packages:1,mods:1,sites:1},filt={repos:"",packages:"",mods:"",sites:""};
 const EMPTY={repos:"No repo traffic recorded in this window. Run <code>python scripts/dashboard.py capture</code> (or Capture now when served), or pick a longer window.",
 packages:"No package downloads in this window. Name packages in repo_traffic.json (npm_packages, nuget_packages, pypi_packages, ...) and capture again, or pick a longer window.",
-mods:"No mods tracked. Add workshop_items or curseforge_projects to repo_traffic.json and capture again."};
-function saveHash(){const h="w="+win+"&tab="+tab+["repos","packages","mods"].map(k=>"&"+k+"="+page[k]).join("");
+mods:"No mods tracked. Add workshop_items or curseforge_projects to repo_traffic.json and capture again.",
+sites:"No site traffic in this window. Add ga4_properties and ga4_quota_project to repo_traffic.json, sign in with gcloud and capture again."};
+function saveHash(){const h="w="+win+"&tab="+tab+KINDS.map(k=>"&"+k+"="+page[k]).join("");
 if(location.hash.slice(1)!==h)history.replaceState(null,"","#"+h)}
 function loadHash(){const m=new URLSearchParams(location.hash.slice(1));if(D.windows[m.get("w")])win=m.get("w");
-if(m.get("tab")==="mods"||m.get("tab")==="packages")tab=m.get("tab");for(const k of ["repos","packages","mods"])page[k]=+m.get(k)||1}
+if(["mods","packages","sites"].includes(m.get("tab")))tab=m.get("tab");for(const k of KINDS)page[k]=+m.get(k)||1}
 function ago(iso){const s=(Date.now()-Date.parse(iso))/1000;if(!(s>=0))return"";const u=[[86400,"day"],[3600,"hour"],[60,"minute"]];
 for(const [d,n] of u)if(s>=d){const v=Math.floor(s/d);return v+" "+n+(v>1?"s":"")+" ago"}return"just now"}
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -901,18 +1118,18 @@ return d&&v>0?'<span class="pos">+'+s+"</span>":d&&v<0?'<span class="neg">'+s+"<
 function head(c,t){return c.endsWith("_delta")?t.replace("+/-",D.windows[win].delta_head):t}
 function segs(p,X,Y){const out=[];let cur=[];for(const q of p){if(q[1]==null){if(cur.length)out.push(cur);cur=[]}
 else cur.push(X(q[0])+","+Y(q[1]))}if(cur.length)out.push(cur);return out}
-function spark(kind,r){const s=kind==="repos"?D.series.repos[r.name]:D.series.packages[r.registry+"/"+r.name];
-if(!s)return"";const p=clip(kind==="repos"?s.views:s.points,s.basis||"daily"),v=p.filter(q=>q[1]!=null);
+function spark(kind,r){const s=kind==="repos"||kind==="sites"?D.series[kind][r.name]:D.series.packages[r.registry+"/"+r.name];
+if(!s)return"";const p=clip(s.views||s.points,s.basis||"daily"),v=p.filter(q=>q[1]!=null);
 if(v.length<2)return"";const w=80,h=18,ys=v.map(q=>q[1]),lo=Math.min(0,...ys),hi=Math.max(1,...ys);
 const X=(x)=>2+(w-4)*p.findIndex(q=>q[0]===x)/(p.length-1),Y=y=>h-2-(h-4)*(y-lo)/(hi-lo||1),e=v[v.length-1];
 return `<svg class="spark" width="${w}" height="${h}">`+segs(p,X,Y).map(g=>`<polyline fill="none" stroke="${r.color}" `+
 `stroke-width="1.3" points="${g.join(" ")}"/>`).join("")+`<circle cx="${X(e[0])}" cy="${Y(e[1])}" r="2" fill="${r.color}"/></svg>`}
 function rowId(kind,r){return kind+":"+(r.id||(r.registry?r.registry+"/":"")+r.name)}
 function renderTabs(){document.querySelectorAll("#tabs button").forEach(b=>{b.className=b.dataset.tab===tab?"on":"";
-b.setAttribute("aria-pressed",b.dataset.tab===tab);b.onclick=()=>{tab=b.dataset.tab;renderTabs();saveHash()}});$("pane-packages").hidden=tab!=="packages";$("pane-mods").hidden=tab!=="mods"}
+b.setAttribute("aria-pressed",b.dataset.tab===tab);b.onclick=()=>{tab=b.dataset.tab;renderTabs();saveHash()}});$("pane-packages").hidden=tab!=="packages";$("pane-mods").hidden=tab!=="mods";$("pane-sites").hidden=tab!=="sites"}
 function renderWins(){$("wins").innerHTML=D.order.map(w=>`<button class="${w===win?"on":""}" aria-pressed="${w===win}" data-w="${w}">`+
 `${D.labels[w]}</button>`).join("");document.querySelectorAll("#wins button").forEach(b=>b.onclick=()=>{
-win=b.dataset.w;page.repos=page.packages=page.mods=1;render()})}
+win=b.dataset.w;for(const k of KINDS)page[k]=1;render()})}
 function renderTable(kind){const W=D.windows[win],[k,dir]=sort[kind],q=(filt[kind]||"").toLowerCase();
 const all=W[kind],rows=all.filter(r=>!q||String(r.name).toLowerCase().includes(q)||String(r.registry||"").toLowerCase().includes(q));
 rows.sort((a,b)=>{const x=a[k],y=b[k];if(typeof x==="string"||typeof y==="string")
@@ -964,6 +1181,8 @@ function renderChart(){if(!sel){const s=D.series.totals;return chart("All repos:
 const kind=sel.slice(0,sel.indexOf(":")),id=sel.slice(sel.indexOf(":")+1),s=D.series[kind][id];
 if(!s)return chart(id+": nothing to chart",[]);
 const row=D.windows[win][kind].find(r=>rowId(kind,r)===sel),col=row?row.color:"#6fd38a";
+if(kind==="sites")return chart(id+": views (solid) and active users (dashed) per day (UTC)",
+[{name:"views",color:col,points:s.views},{name:"users",color:col,dash:1,points:s.users}]);
 if(kind==="repos")return chart(id+": views (solid) and clones (dashed) per day (UTC); gaps are days no capture saw",
 [{name:"views",color:col,points:s.views},{name:"clones",color:col,dash:1,points:s.clones}]);
 chart((row?row.name:id)+": "+s.label,[{name:s.name||"downloads",color:col,basis:s.basis,points:s.points}])}
@@ -971,12 +1190,17 @@ function render(){const W=D.windows[win];renderWins();
 $("meta").textContent=W.latest?`${W.label}: daily counts from ${W.start_day} (UTC); capture changes ${W.base} to `+
 `${W.latest} (${W.span_hours} h). ${W.captures} captures recorded.`+(D.checks.length?" Data checks: "+
 D.checks.join("; "):""):"Nothing recorded yet.";
-renderTabs();renderTable("repos");renderTable("packages");renderTable("mods");renderChart()}
+renderTabs();KINDS.forEach(k=>renderTable(k));renderTops();renderChart()}
+function renderTops(){const W=D.windows[win],t=(cap,hd,rows)=>rows.length?`<h2>${cap}</h2><div class="wrap"><table><tr>`+
+hd.map(([,h],i)=>`<th scope="col"${i?"":' class="l"'}>${h}</th>`).join("")+"</tr>"+rows.map(r=>"<tr>"+hd.map(([c],i)=>
+i?`<td>${num(r[c])}</td>`:`<td class="l nm" title="${esc(r[c])}">${esc(r[c])}</td>`).join("")+"</tr>").join("")+"</table></div>":"";
+$("tops").innerHTML=t("Top pages (latest capture, 14 days)",[["page","Page"],["views","Views"],["users","Users"]],
+W.top_pages.map(r=>({...r,page:r.host+r.path})))+t("Top sources (latest capture, 14 days)",[["source","Source / medium"],["sessions","Sessions"],["users","Users"]],W.top_sources)}
 if(LIVE){const b=$("capbtn");b.hidden=false;const poll=()=>fetch("/status").then(r=>r.json()).then(s=>{
 $("cap").innerHTML=(s.running?'<span class="spin" aria-hidden="true"></span> ':"")+esc(s.message);if(s.running)setTimeout(poll,4000);else if(s.message.startsWith("captured"))location.reload()});
 b.onclick=()=>{b.disabled=true;$("cap").innerHTML='<span class="spin" aria-hidden="true"></span> capturing (a few minutes)';
 fetch("/capture",{method:"POST",headers:{"X-Capture":"1"}}).then(()=>setTimeout(poll,4000))}}
-for(const k of ["repos","packages","mods"])$("f-"+k).oninput=e=>{filt[k]=e.target.value;page[k]=1;renderTable(k)};
+for(const k of KINDS)$("f-"+k).oninput=e=>{filt[k]=e.target.value;page[k]=1;renderTable(k)};
 if(D.generated_at){const g=$("gen");g.title=D.generated_at;const up=()=>g.textContent="Generated "+ago(D.generated_at)+" ("+
 D.generated_at.replace("T"," ").slice(0,16)+" UTC)";up();setInterval(up,60000)}
 loadHash();window.addEventListener("hashchange",()=>{loadHash();render()});render();
