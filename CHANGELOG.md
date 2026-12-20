@@ -6,6 +6,8 @@ Compatibility promise: every file 0.1.0 writes keeps its name, columns and forma
 
 ## [Unreleased]
 
+- Dashboard: website traffic from Google Analytics 4. Properties listed in `ga4_properties` (quota billed to `ga4_quota_project`) are read at each capture with a token from `gcloud auth application-default print-access-token`, into the snapshot's new `ga4.json`: views, active users and sessions per host per day, 14-day users per host, the top 25 pages and the top 25 sources. `metrics.csv` gains rows under source `ga4`; the capture summary gains Sites, Top pages and Top sources tables, and the dashboard a Sites tab with sparklines and click-to-chart. Nothing secret is stored; a failed read is reported and leaves no file.
+
 - JSR downloads for the packages named in `--jsr-packages` or the `jsr_packages` config key (`@scope/name`): the last 14 days and last 30 days from api.jsr.io, both download kinds summed, in the summary, `downloads.csv` (registry `jsr`) and the dashboard (linked to jsr.io).
 
 ### Added

@@ -317,7 +317,7 @@ def test_page_has_paging_sort_filter_and_a11y_markup(data):
     assert payload["generated_at"] == NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
     for kind in ("repos", "packages", "mods"):
         assert 'id="p-%s"' % kind in page and 'for="f-%s"' % kind in page
-    assert "const PAGE=25" in page and "aria-sort" in page and "Showing " in page
+    assert "PAGE=25" in page and "aria-sort" in page and "Showing " in page
     assert "prefers-color-scheme:light" in page and "prefers-reduced-motion" in page and "position:sticky" in page
     assert "history.replaceState" in page and "tabular-nums" in page and ":focus-visible" in page
 
@@ -339,3 +339,171 @@ def test_noscript_escapes_names():
     w = {"label": "x", "repos": [{"name": "<b>"}], "packages": [], "mods": []}
     out = dashboard.static_tables(w)
     assert '<td class="l">&lt;b&gt;</td>' in out and "<b>" not in out
+
+
+# Google Analytics (GA4). Property and project ids and host names are invented; gcloud and HTTP are faked.
+
+
+def ga4_report(dims, rows):
+    """A GA4 report with these dimension tuples, each with (views, users, sessions)."""
+    return {
+        "dimensionHeaders": [{"name": d} for d in dims],
+        "metricHeaders": [{"name": m, "type": "TYPE_INTEGER"} for m in dashboard.GA4_METRICS],
+        "rows": [
+            {"dimensionValues": [{"value": v} for v in k], "metricValues": [{"value": str(x)} for x in vals]}
+            for k, vals in rows
+        ],
+    }
+
+
+def ga4_reply(day_rows, host_rows):
+    return {
+        "reports": [
+            ga4_report(["date", "hostName"], day_rows),
+            ga4_report(["hostName"], host_rows),
+            ga4_report(["hostName", "pagePath"], [(("site.example", "/"), (30, 9, 12))]),
+            ga4_report(["sessionSourceMedium"], [(("(direct) / (none)",), (0, 7, 8))]),
+        ]
+    }
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self.body = json.dumps(body).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, *a):
+        return self.body
+
+
+@pytest.fixture
+def ga4(monkeypatch):
+    """Fake gcloud and the GA4 endpoint; returns the list of requests sent and a dict to set the reply."""
+    sent, reply = [], {}
+    cfg = {"ga4_properties": ["111"], "ga4_quota_project": "quota-proj"}
+    monkeypatch.setattr(dashboard, "load_config", lambda: cfg)
+    monkeypatch.setattr(dashboard.shutil, "which", lambda name: "gcloud")
+
+    class Done:
+        returncode, stdout, stderr = 0, "tok-123\n", ""
+
+    monkeypatch.setattr(dashboard.subprocess, "run", lambda *a, **k: Done())
+
+    def urlopen(req, timeout=None):
+        sent.append(req)
+        return FakeResponse(reply["body"])
+
+    monkeypatch.setattr(dashboard.urllib.request, "urlopen", urlopen)
+    return sent, reply
+
+
+def test_ga4_capture_writes_ga4_json_with_auth_headers(data, ga4):
+    sent, reply = ga4
+    reply["body"] = ga4_reply(
+        [(("20261023", "site.example"), (20, 6, 8)), (("20261024", "site.example"), (10, 4, 5))],
+        [(("site.example",), (30, 9, 12))],
+    )
+    assert dashboard.snapshot_ga4(data) is None
+    req = sent[0]
+    assert req.full_url.endswith("/properties/111:batchRunReports")
+    assert req.get_header("Authorization") == "Bearer tok-123"
+    assert req.get_header("X-goog-user-project") == "quota-proj"
+    body = json.loads(req.data)
+    assert [r["dimensions"] for r in body["requests"]][0] == [{"name": "date"}, {"name": "hostName"}]
+    assert (
+        body["requests"][2]["limit"] == 25 and body["requests"][3]["orderBys"][0]["metric"]["metricName"] == "sessions"
+    )
+    g = json.loads((data / "snapshots" / "2026-10-24" / "ga4.json").read_text(encoding="utf-8"))
+    host = g["111"]["hosts"]["site.example"]
+    assert host["users"] == 9 and host["daily"][0] == {"day": "2026-10-23", "views": 20, "users": 6, "sessions": 8}
+
+
+def test_ga4_sites_in_metrics_summary_and_page(data, ga4):
+    _, reply = ga4
+    reply["body"] = ga4_reply([(("20261023", "site.example"), (20, 6, 8))], [(("site.example",), (20, 6, 8))])
+    dashboard.snapshot_ga4(data)
+    # an older snapshot with a different count for the same day: the later snapshot wins
+    old = data / "snapshots" / "2026-10-21" / "ga4.json"
+    old.write_text(
+        json.dumps(
+            {
+                "111": {
+                    "hosts": {
+                        "site.example": {
+                            "views": 1,
+                            "users": 1,
+                            "sessions": 1,
+                            "daily": [
+                                {"day": "2026-10-22", "views": 5, "users": 2, "sessions": 3},
+                                {"day": "2026-10-23", "views": 1, "users": 1, "sessions": 1},
+                            ],
+                        }
+                    },
+                    "pages": [],
+                    "sources": [],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    dashboard.record(data)
+    metrics = (data / "metrics.csv").read_text(encoding="utf-8")
+    assert "ga4,site.example,users_14d,6" in metrics
+    assert dashboard.load_site_daily(data)["site.example"] == {"2026-10-22": (5, 2, 3), "2026-10-23": (20, 6, 8)}
+    w = dashboard.compute(data, "48h", NOW)
+    assert w["sites"] == [{"name": "site.example", "visitors": 8, "views": 25, "sessions": 11, "users_14d": 6}]
+    text = dashboard.summary_text(w)
+    assert "Sites (Google Analytics):" in text and "| 1 | site.example | 8 | 25 | 11 | 6 |" in text
+    assert "Top pages" in text and "/ | 30" in text and "(direct) / (none)" in text
+    page = dashboard.render_html(data, now=NOW)
+    assert 'data-tab="sites"' in page and "https://site.example" in page
+    assert dashboard.series_payload(data)["sites"]["site.example"]["views"][-1] == ["2026-10-23", 20]
+
+
+@pytest.mark.parametrize(
+    "setup, expected",
+    [
+        ("no-gcloud", "gcloud not found"),
+        ("signed-out", "gcloud gave no token"),
+        ("no-project", "ga4_quota_project is not set"),
+        ("http", "HTTP 403 PERMISSION_DENIED"),
+    ],
+)
+def test_ga4_failure_is_reported_and_leaves_no_stale_file(data, ga4, monkeypatch, setup, expected):
+    stale = data / "snapshots" / "2026-10-24" / "ga4.json"
+    stale.write_text("{}", encoding="utf-8")
+    if setup == "no-gcloud":
+        monkeypatch.setattr(dashboard.shutil, "which", lambda name: None)
+    if setup == "signed-out":
+
+        class Fail:
+            returncode, stdout, stderr = 1, "", "Reauthentication required"
+
+        monkeypatch.setattr(dashboard.subprocess, "run", lambda *a, **k: Fail())
+    if setup == "no-project":
+        monkeypatch.setattr(dashboard, "load_config", lambda: {"ga4_properties": ["111"]})
+    if setup == "http":
+        import io
+        import urllib.error
+
+        def denied(req, timeout=None):
+            body = io.BytesIO(b'{"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "secret-ish"}}')
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, body)
+
+        monkeypatch.setattr(dashboard.urllib.request, "urlopen", denied)
+    err = dashboard.snapshot_ga4(data)
+    assert expected in err and "secret-ish" not in err
+    assert not stale.exists()
+
+
+def test_no_ga4_configured_changes_nothing(data, monkeypatch):
+    monkeypatch.setattr(dashboard, "load_config", lambda: {})
+    assert dashboard.snapshot_ga4(data) is None
+    dashboard.record(data)
+    w = dashboard.compute(data, "48h", NOW)
+    assert w["sites"] == [] and "Sites (" not in dashboard.summary_text(w)
