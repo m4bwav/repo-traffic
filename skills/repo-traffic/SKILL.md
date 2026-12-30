@@ -26,7 +26,7 @@ Mods appear on the dashboard's Mods tab only when listed in `repo_traffic.json` 
 
 ## Sites (Google Analytics)
 
-Website traffic appears on the Sites tab and in the capture's Sites table when `ga4_properties` and `ga4_quota_project` are set in `repo_traffic.json`. Capture gets a token from `gcloud auth application-default print-access-token`. `ga4 read failed: gcloud gave no token` means the sign-in expired: Mark reruns `gcloud auth application-default login --scopes="https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/analytics.readonly"`. `HTTP 403 PERMISSION_DENIED` means the API is off in the quota project or the account lacks Viewer on the property. Don't run the sign-in yourself; give Mark the command.
+Website traffic appears on the Sites tab and in the capture's Sites table when `ga4_properties` and `ga4_quota_project` are set in `repo_traffic.json`. Capture gets a token from `gcloud auth application-default print-access-token`. `ga4 read failed: gcloud gave no token` means the sign-in expired: Mark reruns `gcloud auth application-default login --scopes="https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/analytics.readonly"`. Google refuses that scope to gcloud's own client, so add `--client-id-file=<Desktop OAuth client JSON>`. While that client's consent screen is in Testing, Google expires the sign-in after 7 days; publishing the app (In production) removes that limit. After a failed read, the capture's Sites table holds only days saved by earlier captures: say so. `HTTP 403 PERMISSION_DENIED` means the API is off in the quota project or the account lacks Viewer on the property. Don't run the sign-in yourself; give Mark the command.
 
 ## JSR packages
 
