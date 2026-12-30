@@ -32,6 +32,8 @@ pipx install repo-traffic        # or: python -m pip install --user repo-traffic
 
 Or run it from a clone without installing anything: `python repo_traffic.py`. On macOS the system `python3` (3.9) works.
 
+Google Antigravity: `agy plugin install https://github.com/m4bwav/repo-traffic`.
+
 ## Use
 
 ```sh
