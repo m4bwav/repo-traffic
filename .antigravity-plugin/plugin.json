@@ -1,0 +1,6 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "repo-traffic",
+  "description": "GitHub repository traffic and package download stats with a local dashboard.",
+  "repository": "https://github.com/m4bwav/repo-traffic"
+}
